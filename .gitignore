@@ -10,7 +10,9 @@ logs/
 CLAUDE.md
 # 파이프라인 런타임 산출물 (tool_file, tool_file_gemini, tool_file_local 등)
 tool_file*/
-# 리랭크 벤치 캐시 (임베딩 blob ~6MB, hybrid_bench.py --rebuild로 재생성)
+# 리랭크 벤치 캐시 (임베딩 blob, --rebuild/--reembed로 재생성)
 poc/service_v5/bench_rerank/hybrid_cache.json
+poc/service_v5/bench_rerank/embed_vecs.pkl
+poc/service_v5/bench_rerank/embed_snips.json
 # Virtual environments
 .venv
