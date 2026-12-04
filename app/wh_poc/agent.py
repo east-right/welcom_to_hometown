@@ -293,7 +293,8 @@ class Chat:
             )
             self._ready = True
 
-    async def send(self, text: str) -> dict:
+    async def send(self, text: str, on_status=None) -> dict:
+        """on_status: 툴 호출 시 진행 문구를 받는 async 콜백(웹소켓 진행 표시용)."""
         await self._ensure_session()
         if self.tracer:
             self.tracer.start_turn(text)
@@ -316,6 +317,11 @@ class Chat:
                 out["tool_calls"].append({"name": call.name, "args": dict(call.args)})
                 if self.show_status and call.name in STATUS_TEXT:
                     print(f"… {STATUS_TEXT[call.name]}")
+                if on_status and call.name in STATUS_TEXT:
+                    try:
+                        await on_status(call.name, STATUS_TEXT[call.name])
+                    except Exception:
+                        pass  # 진행 표시 실패(연결 끊김 등)가 검색을 멈추지 않게
                 if self.show_tools:
                     print(f"[CALL] {call.name}({dict(call.args)})")
 

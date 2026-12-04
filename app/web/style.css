@@ -232,3 +232,28 @@ body {
 }
 .send-btn:disabled { background: #d8cfc5; cursor: default; }
 .send-btn:active:not(:disabled) { transform: scale(.95); }
+
+/* 추천 카드 피드백 */
+.card-fb { display: flex; gap: 6px; margin-top: 8px; }
+.fb-btn { border: 1px solid #e3dbd0; background: #fff; border-radius: 999px; padding: 2px 10px; font-size: 14px; cursor: pointer; opacity: .7; }
+.fb-btn:hover { opacity: 1; }
+.fb-btn.is-on { opacity: 1; border-color: #c8743a; background: #fbefe4; }
+.card-fb[data-sent] .fb-btn:not(.is-on) { opacity: .3; cursor: default; }
+
+/* 진행 표시 + 예시 질문 */
+.typing .typing-text { margin-left: 4px; color: #9a8f83; font-size: 13px; }
+.typing .typing-sec { margin-left: 6px; color: #c2b8ad; font-size: 12px; }
+.examples { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
+.example { border: 1px solid #e3dbd0; background: #fff; border-radius: 999px; padding: 6px 12px; font-size: 13px; color: #5b4f45; cursor: pointer; }
+.example:hover { border-color: #c8743a; color: #c8743a; }
+
+/* 저장 안내 + 초대 코드 */
+.notice { margin: 4px 12px 8px; font-size: 11px; color: #a39789; line-height: 1.4; }
+.invite { position: fixed; inset: 0; background: rgba(40, 32, 26, .55); display: flex; align-items: center; justify-content: center; z-index: 50; }
+.invite[hidden] { display: none; }
+.invite-box { background: #fff; border-radius: 16px; padding: 22px; width: min(320px, 88vw); display: flex; flex-direction: column; gap: 10px; }
+.invite-box h2 { margin: 0; font-size: 18px; }
+.invite-box p { margin: 0; font-size: 13px; color: #6f6358; }
+.invite-box input { padding: 10px 12px; border: 1px solid #e3dbd0; border-radius: 10px; font-size: 15px; }
+.invite-box button { padding: 10px; border: 0; border-radius: 10px; background: #c8743a; color: #fff; font-size: 15px; cursor: pointer; }
+.invite-err { color: #b3412e !important; min-height: 1em; }

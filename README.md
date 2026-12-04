@@ -7,7 +7,8 @@
 
 현행 코드는 **`app/`** 에 있다. 파이프라인 상세는
 [`app/docs/PIPELINE.md`](app/docs/PIPELINE.md),
-로컬 LLM(vLLM) 벤치는 [`experiments/v5/vllm_logs/BENCH_SUMMARY.md`](experiments/v5/vllm_logs/BENCH_SUMMARY.md).
+로컬 LLM(vLLM) 벤치는 [`experiments/v5/vllm_logs/BENCH_SUMMARY.md`](experiments/v5/vllm_logs/BENCH_SUMMARY.md),
+서버 배포·운영은 [`app/docs/DEPLOY.md`](app/docs/DEPLOY.md).
 
 ### 저장소 구조
 - **`app/`** — 실행되는 현행 코드 (에이전트·API·벤치·docs)
@@ -75,7 +76,11 @@ uv run uvicorn api:app --reload             # 웹 + FastAPI
 app/
 ├── run.py        CLI 진입점 (대화형 / 단발)
 ├── eval.py       정답셋 단계별 recall 평가
-├── api.py        FastAPI + 웹 UI
+├── api.py        FastAPI + 웹 UI (웹소켓 진행 표시, 피드백, /healthz, /admin)
+├── ops.py        턴별 운영 지표 기록 (Postgres/SQLite + JSON 로그)
+├── guard.py      비공개 베타 보호 (초대 코드, 요청 제한, 일일 상한)
+├── loadtest.py   동시 사용자 부하 테스트
+├── deploy/       서버 배포 (docker compose, nginx, 설치·배포 스크립트)
 └── wh_poc/
     ├── agent.py    LlmAgent + 멀티턴 Chat + INSTRUCTION
     ├── tools.py    에이전트에 노출되는 툴 5개 (+ 수집·필터·리랭크 헬퍼)

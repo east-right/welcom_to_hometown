@@ -1,0 +1,97 @@
+# 비공개 베타 배포 (서버 한 대: EC2 또는 GCE)
+
+구성: `nginx(HTTPS·웹소켓) → app(FastAPI, Docker)` + DB는 Supabase(Postgres).
+파일은 `app/deploy/`에 있다.
+
+```
+브라우저 ──HTTPS/WSS──▶ nginx :443 ──▶ app :8080 (FastAPI + ADK)
+                         │                 ├─ Gemini / 카카오 / 네이버
+                         │                 └─ Supabase Postgres (턴·피드백·이벤트 기록)
+                         └─ /admin: 기본 인증 + 토큰
+```
+
+## 0. 미리 준비 (서버 만들기 전)
+
+1. **Supabase**: 무료 프로젝트 생성(리전 Seoul) → Connect → **Session pooler** 주소 복사
+   (Direct connection 주소는 IPv6 전용이라 서버에서 안 붙는 경우가 많다).
+2. **비용 상한**
+   - AWS: Billing → Budgets에서 월 예산(예: $20)과 알림 / GCP: 결제 → 예산 및 알림
+   - Gemini: AI Studio에서 사용량 한도 확인
+   - 앱 자체 상한: `.env`의 `WH_DAILY_TURN_CAP`(기본 하루 300턴)
+3. **초대 코드**: `.env`의 `WH_INVITE_CODES`에 넣을 코드 정하기 (예: `gapo2026`)
+
+## 1. 서버 만들기
+
+**EC2**
+- AMI: Ubuntu 24.04 / 유형: `t3.small`(2GB) / 스토리지 20GB
+- 보안 그룹 인바운드: 22(**내 IP만**), 80, 443(전체)
+- 탄력적 IP(Elastic IP)를 할당해 인스턴스에 연결 (재시작해도 IP 고정)
+
+**GCE (대신 쓸 경우)**
+- 머신: `e2-small`, Ubuntu 24.04, 방화벽: HTTP/HTTPS 허용, 고정 외부 IP 예약
+
+> t3/e2는 버스트형이라 CPU 크레딧이 떨어지면 느려진다. 부하 테스트 숫자를 볼 때
+> 모니터링에서 CPU 크레딧 잔량도 같이 확인한다(앱이 느린 건지 인스턴스가 묶인 건지 구분).
+
+## 2. 설치 (서버에서)
+
+```bash
+ssh ubuntu@<서버 IP>
+git clone https://github.com/east-right/welcom_to_hometown.git
+cd welcom_to_hometown/app/deploy
+cp .env.example .env && nano .env && chmod 600 .env   # 키·DB 주소·관리자 토큰·초대 코드
+bash setup_server.sh      # 처음엔 Docker 설치 후 재접속 안내가 나온다 → 다시 접속해서 한 번 더 실행
+```
+
+끝나면 `http://<서버 IP>` 접속 → 초대 코드 입력 → 질문 하나.
+
+## 3. HTTPS (도메인이 있을 때)
+
+1. 도메인 DNS에 A 레코드: `hometown.<도메인>` → 서버 IP (무료로 하려면 duckdns.org)
+2. `.env`의 `DOMAIN`을 그 주소로 바꾸고 `bash deploy.sh` (nginx가 새 도메인으로 뜬다)
+3. `bash enable_https.sh <내 이메일>` → 인증서 발급, https 전환, 자동 갱신 cron 등록
+
+## 4. 코드 수정 후 재배포
+
+```bash
+cd welcom_to_hometown/app/deploy && bash deploy.sh
+```
+
+`deploy.sh`는 커밋 해시를 이미지에 넣고, `/healthz`의 `revision`이 그 해시로 바뀌는지까지 확인한다.
+
+## 5. 운영
+
+| 볼 곳 | 방법 |
+|---|---|
+| 대시보드 | `https://<주소>/admin?token=<WH_ADMIN_TOKEN>` (+ setup 때 만든 아이디/비번) |
+| 상태 | `curl https://<주소>/healthz` → revision, 세션 수, 메모리, 중간 파일 |
+| 앱 로그 | `docker compose logs -f app` (턴마다 JSON 한 줄) |
+| DB 분석 | Supabase SQL Editor에서 `turns`, `feedback`, `events` 테이블 |
+
+## 6. 부하 테스트 (내 PC에서)
+
+```bash
+cd app
+python loadtest.py --url https://<주소> --admin-token <WH_ADMIN_TOKEN> --users 3 --max-turns 10   # 처음엔 작게
+python loadtest.py --url https://<주소> --admin-token <WH_ADMIN_TOKEN> --users 5 10 --max-turns 40
+```
+
+관리자 토큰을 넘기면 초대 코드·요청 제한을 건너뛰고, 대시보드에서 `loadtest`로 따로 집계된다.
+한 턴에 외부 API 호출이 여러 번 일어나므로 `--max-turns`를 꼭 건다.
+
+## 설정 이유 (면접에서 설명할 수 있게)
+
+| 설정 | 이유 |
+|---|---|
+| 서버 1대, 워커 1개 | 대화 세션을 프로세스 메모리에 둔다. 여러 대로 늘리려면 세션을 DB로 옮겨야 한다(ADK `DatabaseSessionService`) |
+| nginx `proxy_read_timeout 3600s`(웹소켓) / `300s`(HTTP) | 한 턴이 수십 초다. nginx 기본 60초면 긴 턴이 끊긴다 |
+| 비공개 베타(초대 코드) | 블로그 본문 요약을 공개로 노출하지 않고, Gemini 비용과 외부 API 한도를 지킨다 |
+| IP별 분당·일일 제한 + 전체 일일 상한 | 링크가 퍼져도 비용이 상한을 넘지 않게 |
+| 대시보드 이중 잠금 | nginx 기본 인증 + 앱 토큰. SSH는 내 IP만 |
+| Supabase | 컨테이너를 다시 만들어도 기록이 남는다. 백업·SQL 분석이 쉽다 |
+| 스왑 2GB | 2GB 인스턴스에서 Docker 빌드 중 메모리 부족 방지 |
+
+## 7. 종료
+
+- EC2: 인스턴스 종료 + 탄력적 IP 해제(연결 안 된 EIP는 과금된다)
+- GCE: VM 삭제 + 고정 IP 해제

@@ -1,0 +1,39 @@
+# 서버 한 대 구성: nginx(HTTPS·웹소켓 프록시) → app(FastAPI) / DB는 Supabase(외부)
+# 실행 위치: app/deploy  (setup_server.sh, deploy.sh가 이 파일을 쓴다)
+services:
+  app:
+    build:
+      context: ..
+      args:
+        WH_BUILD_SHA: ${WH_BUILD_SHA:-dev}
+    env_file: .env
+    restart: unless-stopped
+    expose: ["8080"]
+    mem_limit: 1500m          # 2GB 인스턴스에서 OS·nginx 몫을 남긴다
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }
+
+  nginx:
+    image: nginx:1.27-alpine
+    depends_on: [app]
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN:-_}
+    volumes:
+      - ./nginx/${NGINX_MODE:-http}:/etc/nginx/templates:ro
+      - ./nginx/htpasswd:/etc/nginx/htpasswd:ro
+      - certbot-www:/var/www/certbot
+      - letsencrypt:/etc/letsencrypt
+
+  certbot:                    # 상시 실행하지 않는다. 발급·갱신 때만 run
+    image: certbot/certbot
+    profiles: ["tools"]
+    volumes:
+      - certbot-www:/var/www/certbot
+      - letsencrypt:/etc/letsencrypt
+
+volumes:
+  certbot-www:
+  letsencrypt:

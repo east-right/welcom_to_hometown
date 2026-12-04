@@ -41,11 +41,23 @@
                    placeholder="어디로, 언제, 누구랑 갈지 편하게 말해보세요" />
             <button class="send-btn" type="submit" aria-label="전송">↑</button>
           </form>
+          <p class="notice">베타 서비스예요. 질문은 품질 개선을 위해 30일간 저장돼요. 이름·연락처 같은 개인정보는 적지 말아 주세요.</p>
         </section>
 
       </div>
     </div>
   </main>
+
+  <!-- 비공개 베타: 초대 코드 입력 -->
+  <div class="invite" id="invite" hidden>
+    <form class="invite-box" id="invite-form">
+      <h2>비공개 베타</h2>
+      <p>받으신 초대 코드를 입력해 주세요.</p>
+      <input id="invite-code" type="text" autocomplete="off" placeholder="초대 코드" />
+      <button type="submit">시작하기</button>
+      <p class="invite-err" id="invite-err"></p>
+    </form>
+  </div>
   <script src="/app.js"></script>
 </body>
 </html>

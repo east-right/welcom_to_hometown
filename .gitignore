@@ -16,3 +16,7 @@ app/bench_rerank/embed_vecs.pkl
 app/bench_rerank/embed_snips.json
 # Virtual environments
 .venv
+
+# 운영 베타
+*.db
+loadtest_results/

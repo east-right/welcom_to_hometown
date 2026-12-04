@@ -1,26 +1,44 @@
 """FastAPI 웹 어댑터 — Chat 엔진을 HTTP/JSON으로 노출한다.
 
-  GET  /            → 프론트(web/index.html)
-  POST /api/chat    → 질문 → 추천 카드 (session_id로 멀티턴 대화 유지)
-  POST /api/reset   → 세션 대화 초기화
+  GET  /                   → 프론트(web/index.html)
+  WS   /ws/chat            → 질문 → 진행 이벤트(status) 스트림 → 추천 카드 (웹 화면이 사용)
+  POST /api/chat           → 질문 → 추천 카드 (한 번에 응답. 부하 테스트·폴백용)
+  POST /api/reset          → 세션 대화 초기화
+  POST /api/feedback       → 추천 카드 👍/👎
+  POST /api/event          → 암묵 피드백 (지도 링크 클릭 등)
+  GET/POST /api/invite     → 비공개 베타 초대 코드 확인/입력
+  GET  /healthz            → 상태 (활성 세션, 메모리, 중간 파일)
+  GET  /admin              → 운영 대시보드 (?token=WH_ADMIN_TOKEN)
+  GET  /api/admin/metrics  → 대시보드 숫자 (JSON)
 
   실행: uvicorn api:app --reload    (app 디렉터리에서)
 """
+import asyncio
+import os
+import time
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import (FastAPI, Header, HTTPException, Query, Request, Response, WebSocket,
+                     WebSocketDisconnect)
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+import guard
+import ops
 from wh_poc import Chat, set_verbose
+from wh_poc.core import TOOL_FILE_DIR
 
 WEB_DIR = Path(__file__).parent / "web"
+TURN_TIMEOUT = float(os.getenv("WH_TURN_TIMEOUT", "180"))
+ADMIN_TOKEN = os.getenv("WH_ADMIN_TOKEN", "")
+BUILD_SHA = os.getenv("WH_BUILD_SHA", "dev")  # 배포 스크립트가 git 커밋 해시를 넣는다
 
 app = FastAPI(title="Welcome to Hometown")
 set_verbose(False)
 
 # 멀티턴이라 session_id별로 Chat(대화 상태)을 유지한다. CLI(run.py)와 같은 엔진.
+# 프로세스 메모리에 있으므로 인스턴스는 1개로 띄운다(Cloud Run --max-instances=1).
 _sessions: dict[str, Chat] = {}
 
 
@@ -54,36 +72,229 @@ def _to_card(p: dict) -> dict:
 
 
 class ChatRequest(BaseModel):
-    session_id: str
-    message: str
+    session_id: str = Field(max_length=64)
+    message: str = Field(max_length=500)
+    visitor_id: str = Field(default="", max_length=64)
 
 
 class ResetRequest(BaseModel):
     session_id: str
 
 
+class EventRequest(BaseModel):
+    session_id: str = Field(max_length=64)
+    visitor_id: str = Field(default="", max_length=64)
+    type: str = Field(max_length=32)          # place_click | ...
+    turn: int = 0
+    place: str = Field(default="", max_length=200)
+
+
+class InviteRequest(BaseModel):
+    code: str = Field(max_length=64)
+
+
+class FeedbackRequest(BaseModel):
+    session_id: str
+    visitor_id: str = ""
+    turn: int
+    place: str
+    value: int = Field(ge=-1, le=1)
+
+
 class ChatResponse(BaseModel):
     reply: str
     kind: str = "chat"
+    turn: int = 0
     feed: list | None = None
 
 
-@app.post("/api/chat", response_model=ChatResponse)
-async def chat(req: ChatRequest) -> ChatResponse:
-    out = await _session(req.session_id).send(req.message)
-    result = out["result"] or {}
+_inflight = 0  # 지금 처리 중인 턴 수 (동접 지표)
+
+ERROR_REPLY = {
+    "timeout": "검색이 너무 오래 걸려서 멈췄어요. 조건을 조금 줄여서 다시 물어봐 주세요.",
+    "error": "잠깐 문제가 생겼어요. 잠시 후 다시 시도해 주세요.",
+}
+
+
+async def run_turn(*, session_id: str, message: str, visitor_id: str, source: str,
+                   channel: str, on_status=None) -> ChatResponse:
+    """한 턴 실행 + 기록. HTTP와 웹소켓이 같은 경로를 탄다."""
+    global _inflight
+    chat_ = _session(session_id)
+    turn = len(chat_.history) + 1
+    t0 = time.perf_counter()
+    first_status: float | None = None
+
+    async def _status(name: str, text: str):
+        nonlocal first_status
+        if first_status is None:
+            first_status = time.perf_counter() - t0
+        if on_status:
+            await on_status(name, text)
+
+    status, error, out = "ok", "", None
+    inflight_at_start = _inflight
+    _inflight += 1
+    try:
+        out = await asyncio.wait_for(chat_.send(message, on_status=_status),
+                                     timeout=TURN_TIMEOUT)
+    except asyncio.TimeoutError:
+        status, error = "timeout", f"turn exceeded {TURN_TIMEOUT:.0f}s"
+    except Exception as e:  # 운영 중 원인 파악을 위해 예외 종류까지 남긴다
+        status, error = "error", f"{type(e).__name__}: {e}"
+    finally:
+        _inflight -= 1
+    elapsed = time.perf_counter() - t0
+
+    tracer = chat_.tracer
+    trace = None
+    if tracer:
+        # 정상 종료면 end_turn이 turns에 넣었고, 실패면 진행 중이던 기록(_cur)이 남아 있다.
+        trace = tracer.turns[-1] if status == "ok" and tracer.turns else tracer._cur
+        tracer._cur = None
+    result = (out or {}).get("result") or {}
+    ops.record_turn(
+        session_id=session_id, visitor_id=visitor_id, source=source[:20], channel=channel,
+        turn=turn, query=message, status=status, elapsed=elapsed, result=result,
+        trace=trace, error=error, first_status=first_status, inflight=inflight_at_start,
+    )
+
+    if status != "ok":
+        return ChatResponse(reply=ERROR_REPLY[status], kind="error", turn=turn)
     cards = [_to_card(p) for p in result.get("places", [])]
     return ChatResponse(
         reply=result.get("message", ""),
         kind=result.get("kind", "chat"),
+        turn=turn,
         feed=cards or None,
     )
+
+
+def _blocked(reason: str) -> ChatResponse:
+    return ChatResponse(reply=guard.MESSAGES[reason], kind=f"blocked:{reason}", turn=0)
+
+
+@app.post("/api/chat", response_model=ChatResponse)
+async def chat(req: ChatRequest, request: Request,
+               x_wh_source: str = Header(default="user"),
+               x_wh_admin: str = Header(default="")) -> ChatResponse:
+    ip = guard.client_ip(request.headers, request.client.host if request.client else "")
+    reason = guard.check(ip, invite=request.cookies.get(guard.COOKIE),
+                         admin=guard.is_admin(x_wh_admin))
+    if reason:
+        ops.record_block(reason, ip, req.visitor_id)
+        return _blocked(reason)
+    return await run_turn(session_id=req.session_id, message=req.message,
+                          visitor_id=req.visitor_id, source=x_wh_source, channel="http")
+
+
+@app.websocket("/ws/chat")
+async def ws_chat(ws: WebSocket):
+    """한 연결 = 한 브라우저 탭. 메시지마다 진행 이벤트를 흘려보내고 마지막에 결과를 보낸다.
+
+    클라이언트 → {"session_id", "visitor_id", "message"}
+    서버 → {"type": "status", "text"} … {"type": "result", ...ChatResponse}
+    """
+    await ws.accept()
+    try:
+        while True:
+            data = await ws.receive_json()
+            try:
+                req = ChatRequest(**data)
+            except Exception:
+                await ws.send_json({"type": "result", **ERROR_REPLY_RESP})
+                continue
+            ip = guard.client_ip(ws.headers, ws.client.host if ws.client else "")
+            reason = guard.check(ip, invite=ws.cookies.get(guard.COOKIE), admin=False)
+            if reason:
+                ops.record_block(reason, ip, req.visitor_id)
+                await ws.send_json({"type": "result", **_blocked(reason).model_dump()})
+                continue
+
+            async def on_status(name: str, text: str):
+                await ws.send_json({"type": "status", "step": name, "text": text})
+
+            resp = await run_turn(session_id=req.session_id, message=req.message,
+                                  visitor_id=req.visitor_id, source="user",
+                                  channel="ws", on_status=on_status)
+            await ws.send_json({"type": "result", **resp.model_dump()})
+    except (WebSocketDisconnect, RuntimeError):
+        # 탭을 닫으면 끊긴다. 진행 중인 턴은 run_turn 안에서 끝까지 돌고 기록된다.
+        pass
+
+
+ERROR_REPLY_RESP = {"reply": "요청 형식이 올바르지 않아요.", "kind": "error", "turn": 0, "feed": None}
+
+
+@app.get("/api/invite")
+def invite_status(request: Request) -> dict:
+    return {"required": guard.invite_required(),
+            "ok": guard.invite_ok(request.cookies.get(guard.COOKIE))}
+
+
+@app.post("/api/invite")
+def invite_enter(req: InviteRequest, response: Response) -> dict:
+    if not guard.invite_ok(req.code.strip()):
+        raise HTTPException(status_code=403, detail="초대 코드가 맞지 않아요")
+    response.set_cookie(guard.COOKIE, req.code.strip(), max_age=60 * 60 * 24 * 30,
+                        httponly=True, samesite="lax")
+    return {"ok": True}
+
+
+@app.post("/api/event")
+async def event(req: EventRequest) -> dict:
+    ops.record_event(req.session_id, req.visitor_id, req.type, req.turn, req.place)
+    return {"ok": True}
 
 
 @app.post("/api/reset")
 async def reset(req: ResetRequest) -> dict:
     _sessions.pop(req.session_id, None)
     return {"ok": True}
+
+
+@app.post("/api/feedback")
+async def feedback(req: FeedbackRequest) -> dict:
+    ops.record_feedback(req.session_id, req.turn, req.place, req.value,
+                        visitor_id=req.visitor_id)
+    return {"ok": True}
+
+
+@app.get("/healthz")
+def healthz() -> dict:
+    return {
+        "ok": True,
+        "revision": BUILD_SHA,
+        "uptime_min": round((time.time() - ops.STARTED_AT) / 60, 1),
+        "active_sessions": len(_sessions),
+        "inflight": _inflight,
+        "rss_mb": ops.rss_mb(),
+        "tool_files": ops.dir_stats(TOOL_FILE_DIR),
+    }
+
+
+def _check_token(token: str) -> None:
+    if not ADMIN_TOKEN or token != ADMIN_TOKEN:
+        raise HTTPException(status_code=404)
+
+
+@app.get("/api/admin/metrics")
+def admin_metrics(token: str = Query(""), since_min: float = Query(0),
+                  source: str | None = Query(None)) -> dict:
+    _check_token(token)
+    since = time.time() - since_min * 60 if since_min else 0.0
+    return {
+        "health": healthz(),
+        "guard": guard.stats(),
+        "metrics": ops.metrics(since=since, source=source),
+        "recent": ops.recent(30),
+    }
+
+
+@app.get("/admin")
+def admin(token: str = Query("")) -> FileResponse:
+    _check_token(token)
+    return FileResponse(Path(__file__).parent / "ops_web" / "admin.html")
 
 
 @app.get("/")

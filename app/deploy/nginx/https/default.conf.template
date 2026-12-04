@@ -1,0 +1,53 @@
+# HTTPS (인증서 발급 후). 80은 443으로 돌리고 인증서 갱신 경로만 연다
+map $http_upgrade $connection_upgrade { default upgrade; '' close; }
+
+server {
+    listen 80;
+    server_name ${DOMAIN};
+    location /.well-known/acme-challenge/ { root /var/www/certbot; }
+    location / { return 301 https://$host$request_uri; }
+}
+
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name ${DOMAIN};
+    ssl_certificate     /etc/letsencrypt/live/${DOMAIN}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${DOMAIN}/privkey.pem;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    client_max_body_size 1m;
+
+    # 인증서 발급·갱신용
+    location /.well-known/acme-challenge/ { root /var/www/certbot; }
+
+    # 운영 대시보드: 앱 토큰에 더해 nginx 기본 인증으로 한 번 더 막는다
+    location ~ ^/(admin|api/admin) {
+        auth_basic "ops";
+        auth_basic_user_file /etc/nginx/htpasswd;
+        proxy_pass http://app:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+
+    # 웹소켓: 업그레이드 헤더 필수. 한 턴이 수십 초라 기본 60초 타임아웃이면 끊긴다
+    location /ws/ {
+        proxy_pass http://app:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+
+    location / {
+        proxy_pass http://app:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 300s;   # HTTP 폴백 경로도 한 턴(최대 180초)보다 길게
+    }
+}

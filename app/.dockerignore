@@ -1,0 +1,11 @@
+.env
+*.db
+tool_file/
+bench*/
+ppt_logs/
+vllm_logs/
+__pycache__/
+*.ipynb
+**/.env
+deploy/
+loadtest_results/
