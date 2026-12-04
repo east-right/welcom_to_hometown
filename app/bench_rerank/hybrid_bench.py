@@ -16,7 +16,7 @@ from dotenv import load_dotenv
 load_dotenv(r"C:\VSCode\wh_poc\.env"); os.environ["WH_LLM_BACKEND"] = "gemini"
 
 HERE = os.path.dirname(os.path.abspath(__file__))   # bench_rerank/
-V5 = os.path.dirname(HERE)                            # service_v5/
+V5 = os.path.dirname(HERE)                            # app/
 sys.path.insert(0, V5)
 
 from wh_poc.tools import collect_places, RERANK_SNIPPETS
@@ -60,7 +60,7 @@ async def gather_snips(query, cc, region):
 # ── 1단계: 캐시 빌드 (라이브 1회) ──────────────────────────────
 async def build_cache():
     cases = json.load(open(os.path.join(HERE, "inputs.json"), encoding="utf-8"))
-    gold = {c["question"]: c["answer"] for c in json.load(open(os.path.join(V5, "test.json"), encoding="utf-8"))}
+    gold = {c["question"]: c["answer"] for c in json.load(open(os.path.join(V5, "eval_data", "test.json"), encoding="utf-8"))}
     out = []
     for c in cases:
         q = c["user_query"]

@@ -4,7 +4,7 @@
   POST /api/chat    → 질문 → 추천 카드 (session_id로 멀티턴 대화 유지)
   POST /api/reset   → 세션 대화 초기화
 
-  실행: uvicorn api:app --reload    (poc/service_v5 디렉터리에서)
+  실행: uvicorn api:app --reload    (app 디렉터리에서)
 """
 from pathlib import Path
 

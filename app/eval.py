@@ -1,6 +1,6 @@
 """정답셋 기반 평가.
 
-    python eval.py                              기본 경로(../../data/test.json)
+    python eval.py                              기본 경로(eval_data/test.json)
     python eval.py path/to/test.json            경로 지정
     python eval.py test.json -n 3               앞 3개만
     python eval.py test.json -o result.json     결과 저장 경로 지정
@@ -31,7 +31,7 @@ from pathlib import Path
 from wh_poc import Chat, load_json, set_verbose
 from wh_poc.clients import pop_llm_latency
 
-DEFAULT_DATA = "../../data/test.json"
+DEFAULT_DATA = str(Path(__file__).parent / "eval_data" / "test.json")
 
 
 # ---------------------------------------------------------------- 매칭

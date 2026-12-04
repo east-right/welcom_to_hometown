@@ -13,7 +13,7 @@ def fresh():
     c=type('C',(),{})(); c.state={}; return c
 
 async def main():
-    cases=json.load(open(os.path.join(HERE,'bench_rerank','inputs.json'),encoding='utf-8'))
+    cases=json.load(open(os.path.join(HERE,'..','bench_rerank','inputs.json'),encoding='utf-8'))
     # 후보 많은 대표 질문
     targets=[c for c in cases if c['question']=='창원 가포 맛집 추천']
     results={K:[] for K in KEEPS}

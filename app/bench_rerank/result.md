@@ -26,7 +26,7 @@ collect_info 리랭크 단계에서 **어떤 신호로 순위를 매길 때 정�
 
 ## 재현
 ```
-cd poc/service_v5
+cd app
 uv run python bench_rerank/rerank_bench.py
 ```
 - `inputs.json` : 케이스별 수집 인자(query/category/region/user_query)

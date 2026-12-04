@@ -1,7 +1,7 @@
 import asyncio, os, re, math, json, sys
 from dotenv import load_dotenv
 load_dotenv(r'C:\VSCode\wh_poc\.env'); os.environ['WH_LLM_BACKEND']='gemini'
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # service_v5 (wh_poc 임포트용)
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # app (wh_poc 임포트용)
 from wh_poc.tools import collect_places, RERANK_SNIPPETS
 from wh_poc.clients import daum_blog, llm_async, embed_texts
 from wh_poc.core import load_json, set_verbose
@@ -67,11 +67,11 @@ async def one(case, agg, Nbox):
     print(f"[{case['question'][:20]:22}] "+" ".join(line))
 
 HERE=os.path.dirname(os.path.abspath(__file__))          # bench_rerank/
-V5=os.path.dirname(HERE)                                  # service_v5/
+V5=os.path.dirname(HERE)                                  # app/
 
 async def main():
     cases=json.load(open(os.path.join(HERE,'inputs.json'),encoding='utf-8'))
-    gold={c['question']:c['answer'] for c in json.load(open(os.path.join(V5,'test.json'),encoding='utf-8'))}
+    gold={c['question']:c['answer'] for c in json.load(open(os.path.join(V5,'eval_data','test.json'),encoding='utf-8'))}
     for c in cases: c['answer']=gold.get(c['question'],[])
     agg={}; Nbox={}
     print(f"표기 [{'/'.join(METHODS)}]  ✅=정답 top{KEEP} 진입\n")

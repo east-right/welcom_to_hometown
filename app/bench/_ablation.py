@@ -105,8 +105,8 @@ async def judge_top8(summaries, uq):
 RERANK_METHODS=['raw_cos','hyde_single','f_전통','f_인기','f_미디어','multi_mean','multi_max']
 
 async def main():
-    cases=json.load(open(os.path.join(HERE,'bench_rerank','inputs.json'),encoding='utf-8'))
-    gold={c['question']:c['answer'] for c in json.load(open(os.path.join(HERE,'test.json'),encoding='utf-8'))}
+    cases=json.load(open(os.path.join(HERE,'..','bench_rerank','inputs.json'),encoding='utf-8'))
+    gold={c['question']:c['answer'] for c in json.load(open(os.path.join(HERE,'..','eval_data','test.json'),encoding='utf-8'))}
     for c in cases: c['answer']=gold.get(c['question'],[])
     N=sum(len(c['answer']) for c in cases)
 

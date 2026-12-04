@@ -1,4 +1,4 @@
-# 로컬 LLM(vLLM) 벤치 정리 — service_v5 장소추천 에이전트
+# 로컬 LLM(vLLM) 벤치 정리 — 장소추천 에이전트
 
 / 테스트셋 `test.json` 12질의, 단일질문 상세는 "창원 귀산 바다가 보이는 커피 맛집".
 / 하드웨어 L40S 48GB(네이티브 FP8). 임베딩은 전 구성 공통 Gemini(gemini-embedding-001).

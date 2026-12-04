@@ -72,8 +72,8 @@ async def score_top8(summaries, uq):
     return sorted(summaries, key=lambda n:-s(n))[:FINAL_K]
 
 async def main():
-    cases=json.load(open(os.path.join(HERE,'bench_rerank','inputs.json'),encoding='utf-8'))
-    gold={c['question']:c['answer'] for c in json.load(open(os.path.join(HERE,'test.json'),encoding='utf-8'))}
+    cases=json.load(open(os.path.join(HERE,'..','bench_rerank','inputs.json'),encoding='utf-8'))
+    gold={c['question']:c['answer'] for c in json.load(open(os.path.join(HERE,'..','eval_data','test.json'),encoding='utf-8'))}
     N=sum(len(gold.get(c['question'],[])) for c in cases)
     rr={K:[] for K in KEEPS}; fin={K:[] for K in KEEPS}
     for run in range(1,RUNS+1):

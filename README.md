@@ -5,9 +5,15 @@
 놓친 로컬 노포를 보강한 뒤, 블로그 후기를 멀티HyDE로 리랭크·요약하고, LLM Judge가
 요청 적합도로 점수를 매겨 상위 매장을 고른다. Google ADK로 구현했다.
 
-현행 코드는 **`poc/service_v5`** 에 있다. 파이프라인 상세는
-[`poc/service_v5/PIPELINE.md`](poc/service_v5/PIPELINE.md),
-로컬 LLM(vLLM) 벤치는 [`poc/service_v5/vllm_logs/BENCH_SUMMARY.md`](poc/service_v5/vllm_logs/BENCH_SUMMARY.md).
+현행 코드는 **`app/`** 에 있다. 파이프라인 상세는
+[`app/docs/PIPELINE.md`](app/docs/PIPELINE.md),
+로컬 LLM(vLLM) 벤치는 [`experiments/v5/vllm_logs/BENCH_SUMMARY.md`](experiments/v5/vllm_logs/BENCH_SUMMARY.md).
+
+### 저장소 구조
+- **`app/`** — 실행되는 현행 코드 (에이전트·API·벤치·docs)
+- **`experiments/`** — 버전별 실험 결과·데이터 (v3·v4·v5·vllm)
+- **`notebooks/`** — 탐색용 주피터 노트북 (기록용)
+- **`archive/`** — v1~v4 이전 구현 (히스토리 보존, `archive/README.md` 참고)
 
 ---
 
@@ -41,11 +47,11 @@ NAVER_CLIENT_SECRET=네이버_시크릿
 ### 3. 실행
 
 ```bash
-cd poc/service_v5
+cd app
 uv run python run.py                        # 대화형 모드
 uv run python run.py "신림역 백반집 추천해줘"   # 단발 질의
 uv run python run.py -v "창원 가포 맛집"        # 툴 내부 로그까지
-uv run python eval.py test.json             # 정답셋 단계별 recall 평가
+uv run python eval.py                       # 정답셋 단계별 recall 평가 (eval_data/test.json)
 uv run uvicorn api:app --reload             # 웹 + FastAPI
 ```
 
@@ -66,7 +72,7 @@ uv run uvicorn api:app --reload             # 웹 + FastAPI
 ## 구조 (MSA식 레이어 분리)
 
 ```
-poc/service_v5/
+app/
 ├── run.py        CLI 진입점 (대화형 / 단발)
 ├── eval.py       정답셋 단계별 recall 평가
 ├── api.py        FastAPI + 웹 UI

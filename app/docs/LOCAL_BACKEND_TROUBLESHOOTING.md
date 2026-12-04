@@ -1,6 +1,6 @@
-# service_v5 로컬 모델 이식 — 트러블슈팅 기록
+# 로컬 모델 이식 — 트러블슈팅 기록
 
-service_v4(Gemini 전용) → service_v5로 복사한 뒤, 에이전트·유틸 LLM을 **자체 호스팅
+v4(Gemini 전용) 코드를 현재 app 코드로 복사한 뒤, 에이전트·유틸 LLM을 **자체 호스팅
 오픈웨이트 모델**(RunPod 서버리스 vLLM)로 붙이면서 겪은 문제와 해결을 순서대로 기록한다.
 
 - **모델**: Qwen3.8-27B-FP8 (밀집 하이브리드 Mamba/Gated-DeltaNet + 풀 어텐션, 추론 모델)
