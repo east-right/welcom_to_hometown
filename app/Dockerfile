@@ -3,11 +3,12 @@ FROM python:3.12-slim
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     WH_TOOL_FILE_DIR=/tmp/tool_file \
-    WH_OPS_DB=/tmp/ops.db \
+    WH_OPS_DB=/data/ops.db \
     WH_AGENT_BACKEND=gemini \
     WH_LLM_BACKEND=gemini
 
 WORKDIR /app
+RUN mkdir -p /data   # 운영 기록 SQLite. docker-compose가 볼륨을 붙여 재배포해도 유지된다
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 COPY wh_poc ./wh_poc

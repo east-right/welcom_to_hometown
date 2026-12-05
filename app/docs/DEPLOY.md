@@ -1,24 +1,22 @@
 # 비공개 베타 배포 (서버 한 대: EC2 또는 GCE)
 
-구성: `nginx(HTTPS·웹소켓) → app(FastAPI, Docker)` + DB는 Supabase(Postgres).
+구성: `nginx(HTTPS·웹소켓) → app(FastAPI, Docker)` + 운영 기록은 서버 안 SQLite(Docker 볼륨).
 파일은 `app/deploy/`에 있다.
 
 ```
 브라우저 ──HTTPS/WSS──▶ nginx :443 ──▶ app :8080 (FastAPI + ADK)
                          │                 ├─ Gemini / 카카오 / 네이버
-                         │                 └─ Supabase Postgres (턴·피드백·이벤트 기록)
+                         │                 └─ SQLite /data/ops.db (턴·피드백·이벤트 기록, ops-data 볼륨)
                          └─ /admin: 기본 인증 + 토큰
 ```
 
 ## 0. 미리 준비 (서버 만들기 전)
 
-1. **Supabase**: 무료 프로젝트 생성(리전 Seoul) → Connect → **Session pooler** 주소 복사
-   (Direct connection 주소는 IPv6 전용이라 서버에서 안 붙는 경우가 많다).
-2. **비용 상한**
+1. **비용 상한**
    - AWS: Billing → Budgets에서 월 예산(예: $20)과 알림 / GCP: 결제 → 예산 및 알림
    - Gemini: AI Studio에서 사용량 한도 확인
    - 앱 자체 상한: `.env`의 `WH_DAILY_TURN_CAP`(기본 하루 300턴)
-3. **초대 코드**: `.env`의 `WH_INVITE_CODES`에 넣을 코드 정하기 (예: `gapo2026`)
+2. **초대 코드**: `.env`의 `WH_INVITE_CODES`에 넣을 코드 정하기 (예: `gapo2026`)
 
 ## 1. 서버 만들기
 
@@ -59,6 +57,23 @@ cd welcom_to_hometown/app/deploy && bash deploy.sh
 
 `deploy.sh`는 커밋 해시를 이미지에 넣고, `/healthz`의 `revision`이 그 해시로 바뀌는지까지 확인한다.
 
+### 자동 배포 (CI/CD)
+
+수동 배포가 한 번 성공한 뒤에 켠다. `main`에 push하면
+`.github/workflows/deploy.yml`이 검사(import·healthz·스크립트 문법) → SSH로 서버 접속 → `deploy.sh`를 실행한다.
+
+1. GitHub 저장소 → Settings → Secrets and variables → Actions → New repository secret
+   - `EC2_HOST`: 서버 공인 IP(탄력적 IP)
+   - `EC2_USER`: `ubuntu`
+   - `EC2_SSH_KEY`: `.pem` 파일 내용 전체 (`-----BEGIN ...` 부터 끝까지)
+2. EC2 보안 그룹의 22번(SSH)을 GitHub 러너가 들어올 수 있게 연다.
+   러너 IP는 매번 바뀌므로 `0.0.0.0/0`으로 열고, 비밀번호 로그인 없이 **키 파일 로그인만** 허용한다(EC2 기본값).
+   더 안전하게 하려면 SSH 대신 AWS SSM Run Command로 바꾼다(다음 단계 개선 과제).
+3. 서버는 `main` 브랜치를 받아 둔다(`git checkout main`).
+4. 이후 수정은 `main`에 push → Actions 탭에서 결과 확인 → `/healthz`의 `revision`이 새 커밋인지 확인.
+
+Secrets가 없으면 검사만 돌고 배포는 건너뛴다.
+
 ## 5. 운영
 
 | 볼 곳 | 방법 |
@@ -66,7 +81,19 @@ cd welcom_to_hometown/app/deploy && bash deploy.sh
 | 대시보드 | `https://<주소>/admin?token=<WH_ADMIN_TOKEN>` (+ setup 때 만든 아이디/비번) |
 | 상태 | `curl https://<주소>/healthz` → revision, 세션 수, 메모리, 중간 파일 |
 | 앱 로그 | `docker compose logs -f app` (턴마다 JSON 한 줄) |
-| DB 분석 | Supabase SQL Editor에서 `turns`, `feedback`, `events` 테이블 |
+| DB 분석 | 서버에서 `bash ops_db.sh` → 내 PC로 `scp`해서 SQL로 분석 (아래 "기록 내려받기") |
+
+### 기록 내려받기
+
+```bash
+# 서버에서
+cd welcom_to_hometown/app/deploy && bash ops_db.sh
+# 내 PC에서 (출력된 scp 명령 그대로)
+scp -i <키.pem> ubuntu@<서버IP>:~/welcom_to_hometown/app/deploy/backups/ops_<시각>.db .
+sqlite3 ops_<시각>.db "SELECT status, COUNT(*), AVG(elapsed) FROM turns GROUP BY status;"
+```
+
+EC2를 지우면 볼륨도 사라진다. **종료 전에 반드시 한 번 내려받는다.**
 
 ## 6. 부하 테스트 (내 PC에서)
 
@@ -87,8 +114,9 @@ python loadtest.py --url https://<주소> --admin-token <WH_ADMIN_TOKEN> --users
 | nginx `proxy_read_timeout 3600s`(웹소켓) / `300s`(HTTP) | 한 턴이 수십 초다. nginx 기본 60초면 긴 턴이 끊긴다 |
 | 비공개 베타(초대 코드) | 블로그 본문 요약을 공개로 노출하지 않고, Gemini 비용과 외부 API 한도를 지킨다 |
 | IP별 분당·일일 제한 + 전체 일일 상한 | 링크가 퍼져도 비용이 상한을 넘지 않게 |
-| 대시보드 이중 잠금 | nginx 기본 인증 + 앱 토큰. SSH는 내 IP만 |
-| Supabase | 컨테이너를 다시 만들어도 기록이 남는다. 백업·SQL 분석이 쉽다 |
+| 대시보드 이중 잠금 | nginx 기본 인증 + 앱 토큰. SSH는 키 로그인만 (CI/CD 전에는 내 IP만) |
+| CI/CD: push → 검사 → SSH 배포 | 하루에 여러 번 고치고 재배포한다. 배포가 겹치지 않게 concurrency로 막고, 배포 후 커밋 해시로 새 버전이 실제로 떴는지 확인한다 |
+| SQLite + Docker 볼륨 | 베타 규모(수천 행)엔 충분하고 설치·계정이 필요 없다. 재배포해도 볼륨은 유지되고, EC2를 지울 때만 사라지므로 그 전에 내려받는다. 서버를 여러 대로 늘릴 땐 Postgres(`WH_OPS_DB_URL`)로 바꾼다 |
 | 스왑 2GB | 2GB 인스턴스에서 Docker 빌드 중 메모리 부족 방지 |
 
 ## 7. 종료

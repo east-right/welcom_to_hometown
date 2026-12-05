@@ -1,0 +1,77 @@
+# main에 push → 빠른 검사 → 서버(EC2)에 SSH로 접속해 app/deploy/deploy.sh 실행
+# deploy.sh가 git pull → 커밋 해시를 넣어 빌드 → 재시작 → /healthz revision으로 새 버전 확인까지 한다.
+#
+# 필요한 저장소 Secrets (Settings → Secrets and variables → Actions):
+#   EC2_HOST     서버 공인 IP(탄력적 IP) 또는 도메인
+#   EC2_USER     ubuntu
+#   EC2_SSH_KEY  .pem 파일 내용 전체
+# Secrets가 없으면 검사만 하고 배포는 건너뛴다.
+name: deploy
+
+on:
+  push:
+    branches: [main]
+    paths: ["app/**", ".github/workflows/deploy.yml"]
+  workflow_dispatch:
+
+# 배포가 겹치지 않게: 새 push가 오면 대기 중인 이전 배포는 취소
+concurrency:
+  group: production-deploy
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: app/requirements.txt
+      - run: pip install -r requirements.txt
+      - name: import smoke (외부 API 호출 없음)
+        env:
+          GOOGLE_API_KEY: dummy
+          KAKAO_REST_API_KEY: dummy
+          NAVER_CLIENT_ID: dummy
+          NAVER_CLIENT_SECRET: dummy
+          WH_OPS_DB: /tmp/ci_ops.db
+          WH_TOOL_FILE_DIR: /tmp/ci_tool
+        run: |
+          python -c "import api, ops, guard, loadtest; from wh_poc import Chat; print('import ok')"
+          python - <<'PY'
+          from fastapi.testclient import TestClient
+          import api
+          c = TestClient(api.app)
+          assert c.get("/healthz").status_code == 200
+          assert c.get("/").status_code == 200
+          print("healthz / index ok")
+          PY
+      - name: shell scripts syntax
+        run: bash -n deploy/*.sh
+
+  deploy:
+    needs: check
+    runs-on: ubuntu-latest
+    env:
+      HAS_SECRETS: ${{ secrets.EC2_HOST != '' && secrets.EC2_SSH_KEY != '' }}
+    steps:
+      - name: skip when secrets are not set
+        if: env.HAS_SECRETS != 'true'
+        run: echo "EC2_HOST / EC2_SSH_KEY 미설정 → 배포 건너뜀"
+      - name: deploy over ssh
+        if: env.HAS_SECRETS == 'true'
+        env:
+          HOST: ${{ secrets.EC2_HOST }}
+          USER: ${{ secrets.EC2_USER }}
+          KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          install -m 600 /dev/null key.pem && printf '%s\n' "$KEY" > key.pem
+          ssh -i key.pem -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 \
+            "${USER:-ubuntu}@$HOST" \
+            "cd ~/welcom_to_hometown/app/deploy && git checkout main && bash deploy.sh"
+          rm -f key.pem

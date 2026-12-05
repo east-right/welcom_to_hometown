@@ -1,4 +1,4 @@
-# 서버 한 대 구성: nginx(HTTPS·웹소켓 프록시) → app(FastAPI) / DB는 Supabase(외부)
+# 서버 한 대 구성: nginx(HTTPS·웹소켓 프록시) → app(FastAPI) / 운영 기록은 SQLite(ops-data 볼륨)
 # 실행 위치: app/deploy  (setup_server.sh, deploy.sh가 이 파일을 쓴다)
 services:
   app:
@@ -9,6 +9,8 @@ services:
     env_file: .env
     restart: unless-stopped
     expose: ["8080"]
+    volumes:
+      - ops-data:/data        # 재빌드·재시작해도 ops.db(턴·피드백·이벤트)가 남는다
     mem_limit: 1500m          # 2GB 인스턴스에서 OS·nginx 몫을 남긴다
     logging:
       driver: json-file
@@ -35,5 +37,6 @@ services:
       - letsencrypt:/etc/letsencrypt
 
 volumes:
+  ops-data:
   certbot-www:
   letsencrypt:
