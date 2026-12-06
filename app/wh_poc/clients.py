@@ -22,6 +22,7 @@ import requests
 from google import genai
 from google.genai import errors, types
 
+from . import cache
 from .core import (
     FAIL_PREFIX,
     KAKAO_SEM,
@@ -392,10 +393,18 @@ async def scrape_urls(urls: list[str], max_chars: int = 0) -> list[dict]:
         # 파싱(CPU 바운드)은 to_thread로 빼 이벤트 루프를 막지 않는다.
         return await asyncio.to_thread(_extract_body, resp.text, max_chars)
 
-    async with httpx.AsyncClient(
-        headers={"User-Agent": _USER_AGENT}, timeout=6.0, follow_redirects=True
-    ) as client:
-        results = await asyncio.gather(*(fetch_one(client, u) for u in urls))
+    # 요청 간 캐시: 같은 글은 다시 긁지 않는다. 실패(FAIL_PREFIX)는 저장하지 않아 다음에 재시도된다.
+    results: list[dict | None] = [cache.get("scrape", f"{max_chars}|{u}") for u in urls]
+    todo = [i for i, r in enumerate(results) if r is None]
+    if todo:
+        async with httpx.AsyncClient(
+            headers={"User-Agent": _USER_AGENT}, timeout=6.0, follow_redirects=True
+        ) as client:
+            fetched = await asyncio.gather(*(fetch_one(client, urls[i]) for i in todo))
+        for i, d in zip(todo, fetched):
+            results[i] = d
+            if not d["text"].startswith(FAIL_PREFIX):
+                cache.put("scrape", f"{max_chars}|{urls[i]}", d)
 
     return [{"url": u, **d} for u, d in zip(urls, results)]
 
@@ -477,6 +486,20 @@ async def naver_search(
 
 
 async def daum_blog(
+    query: str, display: int = 10, sort: str = "accuracy"
+) -> tuple[list[dict], str]:
+    """daum_blog_live + 요청 간 캐시. 정상(ok/empty) 결과만 저장하고 오류·429는 저장하지 않는다."""
+    key = f"{query}|{display}|{sort}"
+    hit = cache.get("daum", key)
+    if hit is not None:
+        return hit[0], hit[1]
+    docs, status = await daum_blog_live(query, display, sort)
+    if status in ("ok", "empty"):
+        cache.put("daum", key, [docs, status])
+    return docs, status
+
+
+async def daum_blog_live(
     query: str, display: int = 10, sort: str = "accuracy"
 ) -> tuple[list[dict], str]:
     """카카오(다음) 블로그 검색. 카카오 REST 키를 그대로 쓴다.

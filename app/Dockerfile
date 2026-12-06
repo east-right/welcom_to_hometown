@@ -4,6 +4,7 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     WH_TOOL_FILE_DIR=/tmp/tool_file \
     WH_OPS_DB=/data/ops.db \
+    WH_CACHE_DB=/data/cache.db \
     WH_AGENT_BACKEND=gemini \
     WH_LLM_BACKEND=gemini
 

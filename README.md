@@ -87,6 +87,7 @@ app/
     ├── prompts.py  툴 내부 프롬프트 (HyDE·요약·Judge 스코어링)
     ├── clients.py  카카오·네이버·크롤·임베딩·LLM 래퍼
     ├── core.py     세마포어·계측·파일 I/O·로그
+    ├── cache.py    요청 간 캐시 (블로그 본문·검색 결과, SQLite)
     ├── schema.py   응답 스키마 (kind / message / places)
     └── tracing.py  턴 단위 오케스트레이션 트레이서
 ```

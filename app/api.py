@@ -14,6 +14,7 @@
   실행: uvicorn api:app --reload    (app 디렉터리에서)
 """
 import asyncio
+import json
 import os
 import time
 from pathlib import Path
@@ -26,7 +27,7 @@ from pydantic import BaseModel, Field
 
 import guard
 import ops
-from wh_poc import Chat, set_verbose
+from wh_poc import Chat, cache, set_verbose
 from wh_poc.core import TOOL_FILE_DIR
 
 WEB_DIR = Path(__file__).parent / "web"
@@ -34,18 +35,75 @@ TURN_TIMEOUT = float(os.getenv("WH_TURN_TIMEOUT", "180"))
 ADMIN_TOKEN = os.getenv("WH_ADMIN_TOKEN", "")
 BUILD_SHA = os.getenv("WH_BUILD_SHA", "dev")  # 배포 스크립트가 git 커밋 해시를 넣는다
 
+# 정리 작업(janitor): 오래 안 쓴 세션과 오래된 중간 파일을 주기적으로 지운다.
+# 처음 배포 땐 둘 다 지우지 않아 세션 수·파일 수·메모리가 계속 늘었다.
+SESSION_TTL_MIN = float(os.getenv("WH_SESSION_TTL_MIN", "30"))     # 마지막 질문 후 이 시간 지나면 세션 삭제
+TOOL_FILE_TTL_MIN = float(os.getenv("WH_TOOL_FILE_TTL_MIN", "360"))  # 만든 지 이 시간 지난 중간 파일 삭제
+JANITOR_SEC = float(os.getenv("WH_JANITOR_SEC", "300"))             # 정리 주기
+JANITOR_ON = os.getenv("WH_JANITOR", "1") != "0"
+
 app = FastAPI(title="Welcome to Hometown")
 set_verbose(False)
 
 # 멀티턴이라 session_id별로 Chat(대화 상태)을 유지한다. CLI(run.py)와 같은 엔진.
 # 프로세스 메모리에 있으므로 인스턴스는 1개로 띄운다(Cloud Run --max-instances=1).
 _sessions: dict[str, Chat] = {}
+_last_seen: dict[str, float] = {}   # session_id → 마지막 질문 시각
+_busy: set[str] = set()             # 지금 턴을 처리 중인 세션 (정리 대상에서 제외)
+_janitor_stats = {"runs": 0, "sessions_evicted": 0, "files_deleted": 0, "mb_freed": 0.0}
 
 
 def _session(sid: str) -> Chat:
     if sid not in _sessions:
         _sessions[sid] = Chat(show_status=False, show_tools=False)
+    _last_seen[sid] = time.time()
     return _sessions[sid]
+
+
+def _janitor_once() -> dict:
+    now = time.time()
+    evicted = 0
+    for sid, seen in list(_last_seen.items()):
+        if sid not in _busy and now - seen > SESSION_TTL_MIN * 60:
+            _sessions.pop(sid, None)
+            _last_seen.pop(sid, None)
+            evicted += 1
+    files, freed = 0, 0
+    if TOOL_FILE_DIR.exists():
+        for f in TOOL_FILE_DIR.iterdir():
+            try:
+                st = f.stat()
+                if f.is_file() and now - st.st_mtime > TOOL_FILE_TTL_MIN * 60:
+                    f.unlink()
+                    files += 1
+                    freed += st.st_size
+            except OSError:
+                pass
+    r = {"sessions_evicted": evicted, "files_deleted": files, "mb_freed": round(freed / 2**20, 2),
+         "sessions_left": len(_sessions)}
+    _janitor_stats["runs"] += 1
+    _janitor_stats["sessions_evicted"] += evicted
+    _janitor_stats["files_deleted"] += files
+    _janitor_stats["mb_freed"] = round(_janitor_stats["mb_freed"] + r["mb_freed"], 2)
+    if evicted or files:
+        print(json.dumps({"severity": "INFO", "event": "janitor", **r}), flush=True)
+    return r
+
+
+async def _janitor_loop():
+    while True:
+        await asyncio.sleep(JANITOR_SEC)
+        try:
+            _janitor_once()
+        except Exception as e:  # 정리 실패가 서비스를 멈추지 않게
+            print(json.dumps({"severity": "ERROR", "event": "janitor_error", "error": str(e)}),
+                  flush=True)
+
+
+@app.on_event("startup")
+async def _start_janitor():
+    if JANITOR_ON:
+        asyncio.create_task(_janitor_loop())
 
 
 def _to_card(p: dict) -> dict:
@@ -135,6 +193,7 @@ async def run_turn(*, session_id: str, message: str, visitor_id: str, source: st
     status, error, out = "ok", "", None
     inflight_at_start = _inflight
     _inflight += 1
+    _busy.add(session_id)
     try:
         out = await asyncio.wait_for(chat_.send(message, on_status=_status),
                                      timeout=TURN_TIMEOUT)
@@ -144,6 +203,7 @@ async def run_turn(*, session_id: str, message: str, visitor_id: str, source: st
         status, error = "error", f"{type(e).__name__}: {e}"
     finally:
         _inflight -= 1
+        _busy.discard(session_id)
     elapsed = time.perf_counter() - t0
 
     tracer = chat_.tracer
@@ -250,6 +310,7 @@ async def event(req: EventRequest) -> dict:
 @app.post("/api/reset")
 async def reset(req: ResetRequest) -> dict:
     _sessions.pop(req.session_id, None)
+    _last_seen.pop(req.session_id, None)
     return {"ok": True}
 
 
@@ -270,6 +331,9 @@ def healthz() -> dict:
         "inflight": _inflight,
         "rss_mb": ops.rss_mb(),
         "tool_files": ops.dir_stats(TOOL_FILE_DIR),
+        "janitor": {"on": JANITOR_ON, "session_ttl_min": SESSION_TTL_MIN,
+                    "file_ttl_min": TOOL_FILE_TTL_MIN, **_janitor_stats},
+        "cache": cache.summary(),
     }
 
 

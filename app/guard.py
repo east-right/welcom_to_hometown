@@ -14,7 +14,9 @@ import os
 import time
 from collections import defaultdict, deque
 
-INVITE_CODES = {c.strip() for c in os.getenv("WH_INVITE_CODES", "").split(",") if c.strip()}
+# "#"으로 시작하는 조각은 버린다: .env에서 값 옆에 붙인 주석이 값으로 들어오는 경우 방어
+INVITE_CODES = {c.strip() for c in os.getenv("WH_INVITE_CODES", "").split("#")[0].split(",")
+                if c.strip()}
 RATE_PER_MIN = int(os.getenv("WH_RATE_PER_MIN", "4"))
 RATE_PER_DAY = int(os.getenv("WH_RATE_PER_DAY", "40"))
 DAILY_TURN_CAP = int(os.getenv("WH_DAILY_TURN_CAP", "300"))
