@@ -1,13 +1,24 @@
 // 프론트 흐름: 피드(더미) → 채팅 → 검색 완료 시 피드 갱신.
 // 서버: /ws/chat(진행 이벤트 스트림, 실패 시 /api/chat), /api/reset, /api/feedback
 
-const SESSION_ID = crypto.randomUUID();
+// crypto.randomUUID()는 HTTPS·localhost(보안 컨텍스트)에서만 있다.
+// http://IP로 접속하면 undefined라 스크립트 전체가 멈추므로, getRandomValues로 대체한다.
+function uuid() {
+  if (window.crypto && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;  // version 4
+  b[8] = (b[8] & 0x3f) | 0x80;  // variant
+  const h = [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+const SESSION_ID = uuid();
 
 // 재방문 측정용 브라우저 식별자. 개인정보 없이 무작위 값만 저장한다.
 const VISITOR_ID = (() => {
   try {
     let v = localStorage.getItem("wh_visitor");
-    if (!v) { v = crypto.randomUUID(); localStorage.setItem("wh_visitor", v); }
+    if (!v) { v = uuid(); localStorage.setItem("wh_visitor", v); }
     return v;
   } catch (_) { return ""; }
 })();
