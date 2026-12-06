@@ -351,6 +351,9 @@ class Chat:
             try:
                 out["result"] = json.loads(out["final_text"])
             except (json.JSONDecodeError, TypeError):
+                out["result"] = None
+            # 스키마를 줘도 드물게 dict가 아닌 값(리스트 등)이 온다 → 대화 답으로 감싼다
+            if not isinstance(out["result"], dict):
                 out["result"] = {
                     "kind": "chat",
                     "message": out["final_text"],

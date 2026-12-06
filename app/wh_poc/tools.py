@@ -474,9 +474,14 @@ async def collect_info(
             + joined
         )
         try:
-            return json.loads(await llm_async(prompt, json_mode=True))
+            r = json.loads(await llm_async(prompt, json_mode=True))
         except json.JSONDecodeError:
-            return {"strengths": [], "weaknesses": [], "summary": "정보 부족"}
+            r = None
+        if isinstance(r, list) and r and isinstance(r[0], dict):
+            r = r[0]
+        if not isinstance(r, dict):
+            r = {"strengths": [], "weaknesses": [], "summary": "정보 부족"}
+        return r
 
     names = [p["name"] for p in kept if bodies[p["name"]]]
     results = await asyncio.gather(*[summarize_one(n, bodies[n]) for n in names])
@@ -512,6 +517,14 @@ async def collect_info(
                 )
             )
         except (json.JSONDecodeError, TypeError):
+            scored = {}
+        # LLM이 {"매장": {...}} 대신 [{"name": "매장", ...}] 리스트로 답하는 경우가 있다
+        # (운영 중 실제 발생: AttributeError 'list' object has no attribute 'get').
+        if isinstance(scored, list):
+            scored = {
+                str(x.get("name")): x for x in scored if isinstance(x, dict) and x.get("name")
+            }
+        elif not isinstance(scored, dict):
             scored = {}
         for n, v in summaries.items():
             s = scored.get(n)
@@ -636,16 +649,20 @@ async def collect_context(
             + "\n"
             + joined
         )
+        fallback = {
+            "period": "",
+            "facts": [],
+            "cautions": [],
+            "summary": "정보 부족",
+            "freshness": "unknown",
+        }
         try:
-            return json.loads(await llm_async(prompt, json_mode=True))
+            r = json.loads(await llm_async(prompt, json_mode=True))
         except json.JSONDecodeError:
-            return {
-                "period": "",
-                "facts": [],
-                "cautions": [],
-                "summary": "정보 부족",
-                "freshness": "unknown",
-            }
+            return fallback
+        if isinstance(r, list) and r and isinstance(r[0], dict):
+            r = r[0]
+        return r if isinstance(r, dict) else fallback
 
     names = [n for n, t in bodies.items() if t]
     results = await asyncio.gather(*[summarize_one(n, bodies[n]) for n in names])

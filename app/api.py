@@ -16,6 +16,7 @@
 import asyncio
 import json
 import os
+import traceback
 import time
 from pathlib import Path
 
@@ -199,8 +200,10 @@ async def run_turn(*, session_id: str, message: str, visitor_id: str, source: st
                                      timeout=TURN_TIMEOUT)
     except asyncio.TimeoutError:
         status, error = "timeout", f"turn exceeded {TURN_TIMEOUT:.0f}s"
-    except Exception as e:  # 운영 중 원인 파악을 위해 예외 종류까지 남긴다
-        status, error = "error", f"{type(e).__name__}: {e}"
+    except Exception as e:  # 운영 중 원인 파악을 위해 예외 종류와 발생 위치까지 남긴다
+        tb = traceback.extract_tb(e.__traceback__)
+        where = " <- ".join(f"{Path(f.filename).name}:{f.lineno}" for f in reversed(tb[-3:]))
+        status, error = "error", f"{type(e).__name__}: {e} @ {where}"
     finally:
         _inflight -= 1
         _busy.discard(session_id)

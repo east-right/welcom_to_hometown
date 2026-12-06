@@ -100,7 +100,19 @@ async def virtual_user(uid: int, client: httpx.AsyncClient, url: str, budget: di
 
 def summarize(rows: list, health: list, users: int, wall: float) -> dict:
     ok = [r["sec"] for r in rows if r["status"] == "ok"]
-    q = statistics.quantiles(ok, n=20) if len(ok) >= 2 else [0] * 19
+    # 실제 검색이 돈 턴만 따로 본다. 되묻기("데이트하기 좋은 곳" → 지역?)나 후속 재선택은
+    # 1~2초라 섞이면 평균·분위수가 왜곡된다.
+    search = [r["sec"] for r in rows if r["status"] == "ok" and r["kind"] == "recommendation"
+              and r["turn"] == 1 or (r["status"] == "ok" and r["kind"] == "recommendation"
+                                    and r["sec"] >= 5)]
+
+    def pct(xs, p):
+        # 표본이 작을 때 외삽해서 최댓값보다 커지지 않게 inclusive 방식으로 계산한다
+        if not xs:
+            return 0
+        if len(xs) == 1:
+            return round(xs[0], 1)
+        return round(statistics.quantiles(xs, n=100, method="inclusive")[p - 1], 1)
     by_status: dict[str, int] = {}
     for r in rows:
         by_status[r["status"]] = by_status.get(r["status"], 0) + 1
@@ -112,9 +124,13 @@ def summarize(rows: list, health: list, users: int, wall: float) -> dict:
         "throughput_turns_per_min": round(len(rows) / wall * 60, 2) if wall else 0,
         "error_rate": round(1 - len(ok) / len(rows), 3) if rows else 0,
         "by_status": by_status,
-        "latency_p50": round(statistics.median(ok), 1) if ok else 0,
-        "latency_p95": round(q[18], 1) if ok else 0,
+        "latency_p50": pct(ok, 50),
+        "latency_p95": pct(ok, 95),
         "latency_max": round(max(ok), 1) if ok else 0,
+        "search_turns": len(search),
+        "search_p50": pct(search, 50),
+        "search_p95": pct(search, 95),
+        "search_max": round(max(search), 1) if search else 0,
         "rss_mb_start_end": [hs[0]["rss_mb"], hs[-1]["rss_mb"]] if hs else None,
         "sessions_start_end": [hs[0]["sessions"], hs[-1]["sessions"]] if hs else None,
         "tool_files_start_end": [hs[0]["tool_files"], hs[-1]["tool_files"]] if hs else None,
@@ -176,11 +192,13 @@ async def main():
                                        args.admin_token))
     if len(results) > 1:
         print("\n=== 단계별 비교 ===")
-        print(f"{'users':>5} {'turns':>5} {'err%':>6} {'p50':>6} {'p95':>6} {'rss(MB)':>14} {'sessions':>10}")
+        print(f"{'users':>5} {'turns':>5} {'err%':>6} {'검색n':>5} {'검색p50':>7} {'검색p95':>7} "
+              f"{'rss(MB)':>14} {'sessions':>10} {'files':>11}")
         for s in results:
             print(f"{s['users']:>5} {s['turns']:>5} {s['error_rate'] * 100:>5.1f}% "
-                  f"{s['latency_p50']:>6} {s['latency_p95']:>6} "
-                  f"{str(s['rss_mb_start_end']):>14} {str(s['sessions_start_end']):>10}")
+                  f"{s['search_turns']:>5} {s['search_p50']:>7} {s['search_p95']:>7} "
+                  f"{str(s['rss_mb_start_end']):>14} {str(s['sessions_start_end']):>10} "
+                  f"{str(s['tool_files_start_end']):>11}")
 
 
 if __name__ == "__main__":
