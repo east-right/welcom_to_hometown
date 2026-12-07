@@ -56,6 +56,8 @@ cd welcom_to_hometown/app/deploy && bash deploy.sh
 ```
 
 `deploy.sh`는 커밋 해시를 이미지에 넣고, `/healthz`의 `revision`이 그 해시로 바뀌는지까지 확인한다.
+60초 안에 확인되지 않으면 **직전 이미지로 자동 롤백**하고 실패(exit 1)로 끝난다 — CI에서도 실패로 보인다.
+커밋 안 된 수정이 섞인 빌드는 revision 끝에 `-dirty`가 붙는다.
 
 ### 자동 배포 (CI/CD)
 
@@ -106,6 +108,26 @@ python loadtest.py --url https://<주소> --admin-token <WH_ADMIN_TOKEN> --users
 관리자 토큰을 넘기면 초대 코드·요청 제한을 건너뛰고, 대시보드에서 `loadtest`로 따로 집계된다.
 한 턴에 외부 API 호출이 여러 번 일어나므로 `--max-turns`를 꼭 건다.
 
+### 운영 훈련 (서버에서 한 번에)
+
+```bash
+cd ~/welcom_to_hometown/app
+nohup bash deploy/ops_drill.sh > drill.log 2>&1 &          # 전체 (약 30분, 약 270턴)
+PHASES="C D" nohup bash deploy/ops_drill.sh > drill.log 2>&1 &   # 일부만
+grep "==" drill.log; cat drill_*/REPORT.txt                  # 진행·결과
+```
+
+| 단계 | 내용 |
+|---|---|
+| 0 | 실제 질문 1건으로 LLM 크레딧·키 점검 (단계마다 반복, 실패하면 전체 중단) |
+| A | 5→10→20→30명 계단식 — 처리량이 꺾이는 지점과 병목 |
+| B | 같은 조건(10명·30턴)으로 캐시 끔/켬 비교 |
+| C | 카카오 키를 일부러 고장 → 대체 경로·사용자 안내 확인 |
+| D | 깨진 버전을 `deploy.sh`로 배포 → 자동 롤백·다운타임 확인 |
+
+402·429가 보이면 즉시 중단하고, 끝나면(중간 실패 포함) `.env`·코드·이미지를 원래대로 되돌린다.
+결과 폴더(`drill_*`)에는 운영 DB 사본이 들어 있으니 git에 올리지 않는다.
+
 ## 설정 이유 (면접에서 설명할 수 있게)
 
 | 설정 | 이유 |
@@ -120,6 +142,9 @@ python loadtest.py --url https://<주소> --admin-token <WH_ADMIN_TOKEN> --users
 | CI/CD: push → 검사 → SSH 배포 | 하루에 여러 번 고치고 재배포한다. 배포가 겹치지 않게 concurrency로 막고, 배포 후 커밋 해시로 새 버전이 실제로 떴는지 확인한다 |
 | SQLite + Docker 볼륨 | 베타 규모(수천 행)엔 충분하고 설치·계정이 필요 없다. 재배포해도 볼륨은 유지되고, EC2를 지울 때만 사라지므로 그 전에 내려받는다. 서버를 여러 대로 늘릴 땐 Postgres(`WH_OPS_DB_URL`)로 바꾼다 |
 | 스왑 2GB | 2GB 인스턴스에서 Docker 빌드 중 메모리 부족 방지 |
+| 배포 자동 롤백 | 훈련에서 깨진 버전을 올리자 헬스체크가 115초 연속 실패했고, 이전 스크립트는 알리기만 하고 깨진 버전을 그대로 뒀다. 배포 전 이미지를 `:rollback`으로 보관하고, 확인 실패 시 되돌린다 |
+| 오류 분류 + LLM 회로 차단 | 훈련 중 Gemini 선불 크레딧이 바닥나(402) 165건이 모두 같은 "문제가 생겼어요"로 보였다. 예외를 `llm_credit`·`llm_rate_limit`·`llm_error`·`upstream`·`internal`로 나눠 기록·안내하고, LLM 한도 오류면 60초(429는 10초) 동안 LLM을 부르지 않고 바로 안내한다. 상태는 `/healthz`의 `llm` |
+| 카카오 장애 시 네이버 지역 검색 대체 | 카카오 키 하나가 고장 나자 추천 15턴 중 13턴이 통째로 실패했다. 카카오가 실패하면 네이버 지역 검색(최대 5개)으로 후보를 모으고 답변에 그 사실을 알린다. 한 번 실패하면 60초간 카카오를 부르지 않는다 |
 
 ## 7. 종료
 

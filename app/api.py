@@ -20,10 +20,13 @@ import traceback
 import time
 from pathlib import Path
 
+import httpx
+import requests
 from fastapi import (FastAPI, Header, HTTPException, Query, Request, Response, WebSocket,
                      WebSocketDisconnect)
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from google.genai import errors as genai_errors
 from pydantic import BaseModel, Field
 
 import guard
@@ -172,7 +175,43 @@ _inflight = 0  # 지금 처리 중인 턴 수 (동접 지표)
 ERROR_REPLY = {
     "timeout": "검색이 너무 오래 걸려서 멈췄어요. 조건을 조금 줄여서 다시 물어봐 주세요.",
     "error": "잠깐 문제가 생겼어요. 잠시 후 다시 시도해 주세요.",
+    # 아래는 오류 분류별 안내. 사용자가 '다시 눌러볼지 / 나중에 올지' 판단할 수 있게 한다.
+    "llm_credit": "지금 서비스 이용량이 많아 잠시 쉬고 있어요. 몇 분 뒤에 다시 물어봐 주세요.",
+    "llm_rate_limit": "질문이 한꺼번에 몰려 잠깐 밀렸어요. 10초쯤 뒤에 다시 물어봐 주세요.",
+    "upstream": "외부 검색 서비스가 응답하지 않아 답을 만들지 못했어요. 잠시 후 다시 시도해 주세요.",
 }
+
+# ── 오류 분류 + LLM 회로 차단 ──────────────────────────────────────────────
+# 부하 테스트 중 Gemini 선불 크레딧이 바닥나(402) 165건이 전부 "잠깐 문제가 생겼어요"로만
+# 보였다. 운영자도 원인을 DB를 뒤져서야 알았다. 그래서
+#   1) 예외를 llm_credit / llm_rate_limit / llm_error / upstream / internal로 분류해 기록하고
+#   2) 분류별로 사용자 안내를 다르게 하고
+#   3) LLM 한도 오류가 나면 잠시 LLM 호출 자체를 멈춘다(회로 차단). 어차피 실패할 호출을
+#      계속 보내 로그와 지연만 늘리지 않기 위해서다. 시간이 지나면 자동으로 다시 시도한다.
+LLM_PAUSE_SEC = {
+    "llm_credit": float(os.getenv("WH_PAUSE_ON_CREDIT_SEC", "60")),
+    "llm_rate_limit": float(os.getenv("WH_PAUSE_ON_RATE_LIMIT_SEC", "10")),
+}
+_llm_pause = {"until": 0.0, "reason": "", "count": 0}
+
+
+class CircuitOpen(Exception):
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def classify_error(e: BaseException) -> str:
+    """예외 → 운영 분류. 판단 근거는 예외 타입과 HTTP 상태 코드."""
+    if isinstance(e, genai_errors.APIError):
+        if e.code == 402:
+            return "llm_credit"
+        if e.code == 429:
+            return "llm_rate_limit"
+        return "llm_error"
+    if isinstance(e, (httpx.HTTPError, requests.RequestException)):
+        return "upstream"   # 카카오·네이버·블로그 등 외부 API
+    return "internal"
 
 
 async def run_turn(*, session_id: str, message: str, visitor_id: str, source: str,
@@ -191,19 +230,32 @@ async def run_turn(*, session_id: str, message: str, visitor_id: str, source: st
         if on_status:
             await on_status(name, text)
 
-    status, error, out = "ok", "", None
+    status, error, out, err_class = "ok", "", None, ""
     inflight_at_start = _inflight
     _inflight += 1
     _busy.add(session_id)
     try:
+        if time.time() < _llm_pause["until"]:
+            raise CircuitOpen(_llm_pause["reason"])
         out = await asyncio.wait_for(chat_.send(message, on_status=_status),
                                      timeout=TURN_TIMEOUT)
     except asyncio.TimeoutError:
         status, error = "timeout", f"turn exceeded {TURN_TIMEOUT:.0f}s"
-    except Exception as e:  # 운영 중 원인 파악을 위해 예외 종류와 발생 위치까지 남긴다
+    except CircuitOpen as e:
+        err_class = e.reason
+        left = _llm_pause["until"] - time.time()
+        status, error = "error", f"[{err_class}] CircuitOpen: LLM 호출 생략, 남은 {left:.0f}s"
+    except Exception as e:  # 운영 중 원인 파악을 위해 분류·예외 종류·발생 위치까지 남긴다
+        err_class = classify_error(e)
         tb = traceback.extract_tb(e.__traceback__)
         where = " <- ".join(f"{Path(f.filename).name}:{f.lineno}" for f in reversed(tb[-3:]))
-        status, error = "error", f"{type(e).__name__}: {e} @ {where}"
+        status, error = "error", f"[{err_class}] {type(e).__name__}: {e} @ {where}"
+        if err_class in LLM_PAUSE_SEC:
+            _llm_pause.update(until=time.time() + LLM_PAUSE_SEC[err_class],
+                              reason=err_class, count=_llm_pause["count"] + 1)
+            print(json.dumps({"severity": "WARNING", "event": "llm_paused", "reason": err_class,
+                              "pause_sec": LLM_PAUSE_SEC[err_class], "error": str(e)[:200]},
+                             ensure_ascii=False), flush=True)
     finally:
         _inflight -= 1
         _busy.discard(session_id)
@@ -223,7 +275,8 @@ async def run_turn(*, session_id: str, message: str, visitor_id: str, source: st
     )
 
     if status != "ok":
-        return ChatResponse(reply=ERROR_REPLY[status], kind="error", turn=turn)
+        reply = ERROR_REPLY.get(err_class) or ERROR_REPLY[status]
+        return ChatResponse(reply=reply, kind="error", turn=turn)
     cards = [_to_card(p) for p in result.get("places", [])]
     return ChatResponse(
         reply=result.get("message", ""),
@@ -337,6 +390,9 @@ def healthz() -> dict:
         "janitor": {"on": JANITOR_ON, "session_ttl_min": SESSION_TTL_MIN,
                     "file_ttl_min": TOOL_FILE_TTL_MIN, **_janitor_stats},
         "cache": cache.summary(),
+        # LLM 회로 차단 상태 — paused_sec > 0이면 지금 LLM을 부르지 않고 바로 안내 중
+        "llm": {"paused_sec": max(0, round(_llm_pause["until"] - time.time())),
+                "reason": _llm_pause["reason"], "pauses": _llm_pause["count"]},
     }
 
 

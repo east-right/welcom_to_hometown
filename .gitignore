@@ -20,3 +20,6 @@ app/bench_rerank/embed_snips.json
 # 운영 베타
 *.db
 loadtest_results/
+# 운영 훈련 결과 (운영 DB 사본 포함)
+app/drill_*/
+app/drill*.log

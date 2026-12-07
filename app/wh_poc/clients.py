@@ -14,7 +14,7 @@ import itertools
 import os
 import re
 import time
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import httpx
 import lxml.html
@@ -483,6 +483,71 @@ async def naver_search(
         }
         for i in items
     ], "ok"
+
+
+def _naver_category(cat: str) -> str:
+    """네이버 지역 검색 카테고리('한식>국밥', '카페,디저트')를 카카오 형식
+    ('음식점 > 한식 > 국밥')에 가깝게 맞춘다. 도메인 판정(_domain)·프랜차이즈 판정이
+    카카오 형식을 전제로 하기 때문이다."""
+    segs = [c.strip() for c in cat.replace(",", ">").split(">") if c.strip()]
+    if any("카페" in c for c in segs):
+        return " > ".join(["음식점", "카페", *segs])
+    if any(k in cat for k in ("명소", "관광", "문화", "공원", "박물관", "전시", "여행")):
+        return " > ".join(["관광명소", *segs])
+    return " > ".join(["음식점", *segs])
+
+
+@track("naver")
+async def naver_local(query: str, display: int = 5) -> list[dict]:
+    """네이버 지역 검색 — 카카오 로컬이 장애일 때 쓰는 대체 경로.
+
+    네이버 지역 검색은 한 번에 최대 5개라 카카오(최대 45개)보다 후보가 훨씬 적다.
+    그래서 평소엔 쓰지 않고, 카카오가 실패했을 때 '아무것도 못 주는 것'보다 나은
+    차선으로만 쓴다. 반환 형식은 kakao_keyword와 같다(source='naver_local').
+    """
+    async with NAVER_SEM:
+        for _ in range(len(_NAVER_KEYS) + 1):
+            cid, csec = next(_naver_cycle)
+            try:
+                async with httpx.AsyncClient(timeout=5) as client:
+                    resp = await client.get(
+                        "https://openapi.naver.com/v1/search/local.json",
+                        headers={"X-Naver-Client-Id": cid, "X-Naver-Client-Secret": csec},
+                        params={"query": query, "display": min(display, 5), "sort": "random"},
+                    )
+            except httpx.TransportError:
+                continue
+            if resp.status_code == 200:
+                break
+            if resp.status_code in (401, 429):
+                continue
+            return []
+        else:
+            return []
+
+    places = []
+    for i in resp.json().get("items", []):
+        name = strip_tags(i.get("title", ""))
+        address = i.get("address") or i.get("roadAddress", "")
+        try:  # 좌표는 WGS84 × 10^7 정수 문자열
+            x, y = int(i["mapx"]) / 1e7, int(i["mapy"]) / 1e7
+        except (KeyError, ValueError):
+            x = y = None
+        if not name or not address:
+            continue
+        places.append({
+            "id": f"naver:{name}|{address}",
+            "name": name,
+            "category": _naver_category(i.get("category", "")),
+            "address": address,
+            "phone": i.get("telephone", ""),
+            "url": f"https://map.naver.com/p/search/{quote(' '.join([*address.split()[1:2], name]))}",
+            "x": x,
+            "y": y,
+            "distance": None,
+            "source": "naver_local",
+        })
+    return places
 
 
 async def daum_blog(

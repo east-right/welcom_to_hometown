@@ -18,6 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import requests
 from google.adk.tools import ToolContext
 
 from . import prompts
@@ -28,6 +29,7 @@ from .clients import (
     kakao_all,
     kakao_keyword,
     llm_async,
+    naver_local,
     naver_search,
     scrape_urls,
 )
@@ -40,6 +42,24 @@ from .core import (
     log,
     timed_tool,
 )
+
+# 카카오 로컬 장애 대응 — 장애 주입 훈련에서 카카오 키 하나가 고장 나자 추천 15턴 중
+# 13턴이 통째로 실패했다(401). 카카오가 실패하면 네이버 지역 검색으로 대신 후보를 모으고,
+# 한 번 실패하면 잠시 카카오를 부르지 않는다(매 요청마다 실패를 기다리지 않게).
+KAKAO_COOLDOWN_SEC = float(os.getenv("WH_KAKAO_COOLDOWN_SEC", "60"))
+_kakao_down_until = 0.0
+
+
+def _kakao_ok() -> bool:
+    return time.time() >= _kakao_down_until
+
+
+def _mark_kakao_down(e: Exception) -> None:
+    global _kakao_down_until
+    _kakao_down_until = time.time() + KAKAO_COOLDOWN_SEC
+    log(f"[kakao] 장애 감지 → {KAKAO_COOLDOWN_SEC:.0f}초간 네이버 지역 검색으로 대체: "
+        f"{type(e).__name__}: {str(e)[:120]}")
+
 
 # collect_places 수집 기준
 MAX_COUNT = 45  # 카카오가 노출하는 상한. 이만큼 채우면 후보가 넘친다는 신호(too_broad).
@@ -189,9 +209,20 @@ async def collect_places(
         }
 
     # 1) 카카오 로컬 전량 — 지역 필터 기준이자, 수확 뒤 부족분을 채울 후보 풀
-    base = kakao_all(query, category_code=category_code)
+    #    kakao_all은 동기(requests) 호출이라 to_thread로 감싼다. 그대로 부르면 최대 3페이지를
+    #    받는 동안 이벤트 루프가 멈춰 다른 사용자의 요청까지 같이 기다린다.
+    #    카카오가 실패하면(키 오류·장애·타임아웃) 네이버 지역 검색으로 대체한다.
+    base, degraded = [], ""
+    if _kakao_ok():
+        try:
+            base = await asyncio.to_thread(kakao_all, query, category_code=category_code)
+        except requests.RequestException as e:
+            _mark_kakao_down(e)
+    if not _kakao_ok():
+        degraded = "kakao"
+        base = await naver_local(query, display=5)
     base_n = len(base)                  # too_broad 판정은 카카오 base 기준 (수확분 제외)
-    log(f"[collect_places] '{query}' 카카오 {base_n}개")
+    log(f"[collect_places] '{query}' {'네이버 대체' if degraded else '카카오'} {base_n}개")
 
     # 2) 수확 — 웹 'Top' 리스트(diningcode 등)의 스니펫에서 상호명만 LLM으로 뽑는다.
     #    카카오 '맛집' 태그가 없는 로컬 노포는 카카오가 놓치지만 웹 스니펫엔 리스트로
@@ -221,16 +252,25 @@ async def collect_places(
     region_hint = (query.split() or [""])[0]
 
     async def _verify(n: str) -> dict | None:
-        async with KAKAO_SEM:
-            ps, _ = await asyncio.to_thread(kakao_keyword, f"{region_hint} {n}".strip())
-            if not ps:
-                ps, _ = await asyncio.to_thread(kakao_keyword, n)
+        if _kakao_ok():
+            try:
+                async with KAKAO_SEM:
+                    ps, _ = await asyncio.to_thread(kakao_keyword, f"{region_hint} {n}".strip())
+                    if not ps:
+                        ps, _ = await asyncio.to_thread(kakao_keyword, n)
+                return ps[0] if ps else None
+            except requests.RequestException as e:
+                _mark_kakao_down(e)
+        # 카카오 장애 중 — 네이버 지역 검색으로 실존·주소를 확인한다
+        ps = await naver_local(f"{region_hint} {n}".strip(), display=1)
         return ps[0] if ps else None
 
     seen = {p["id"] for p in base}
     harvest = []
     for p in await asyncio.gather(*[_verify(n) for n in new_names]):
-        if p and p["id"] not in seen and in_same_region(p, base):
+        # 대체 경로에서 base가 비었으면 지역 비교 기준이 없다 → 검증 질의의 지역명을 믿는다
+        same_region = in_same_region(p, base) if (p and base) else bool(p and degraded)
+        if p and p["id"] not in seen and same_region:
             p["source"] = "web_harvest"
             harvest.append(p)
             seen.add(p["id"])
@@ -272,9 +312,16 @@ async def collect_places(
 
     payload = {
         "count": len(places),
-        "source_breakdown": {"kakao": base_n, "web_harvest": n_harvest},
+        "source_breakdown": {("naver_local" if degraded else "kakao"): base_n,
+                             "web_harvest": n_harvest},
         "file": file_path,
     }
+    if degraded:
+        payload["notice"] = (
+            "카카오 지도 검색이 응답하지 않아 네이버 지역 검색으로 대신 후보를 모았습니다. "
+            "후보가 평소보다 적을 수 있으니, 최종 답변 끝에 이 사실을 한 문장으로 알려주세요."
+        )
+    tool_context.state["degraded"] = degraded   # 이번 수집이 대체 경로였는지 (정상이면 "")
 
     # base(카카오)가 45개 상한을 채웠다는 건 is_end 전에 상한에 닿았다는 뜻 — 아직 더 있다.
     # 후보가 넘친다는 사실만 알려주고, 좁힐지 진행할지는 에이전트가 판단한다. 발화에
