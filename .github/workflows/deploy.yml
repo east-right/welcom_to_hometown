@@ -62,7 +62,9 @@ jobs:
     steps:
       - name: skip when secrets are not set
         if: env.HAS_SECRETS != 'true'
-        run: echo "EC2_HOST / EC2_SSH_KEY 미설정 → 배포 건너뜀"
+        # 초록불로 조용히 넘어가지 않게 경고로 남긴다 — 이 상태로 몇 번 push했는데도 '성공'으로만 보여
+        # 서버가 옛 버전에 머물러 있던 것을 뒤늦게 발견했다.
+        run: echo "::warning title=서버 배포 안 됨::EC2_HOST / EC2_SSH_KEY Secrets 미설정 → 검사만 하고 배포는 건너뜀"
       - name: deploy over ssh
         if: env.HAS_SECRETS == 'true'
         env:

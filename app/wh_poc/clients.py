@@ -17,6 +17,7 @@ import time
 from urllib.parse import quote, urlparse
 
 import httpx
+import lxml.etree
 import lxml.html
 import requests
 from google import genai
@@ -344,7 +345,15 @@ def _is_sponsored(doc) -> bool:
 def _extract_body(html: str, max_chars: int) -> dict:
     """HTML에서 본문 텍스트와 협찬 여부를 뽑는다. 파서는 raw lxml — 파싱·텍스트추출을 C에서
     해 BeautifulSoup보다 10배+ 빠르고 GIL을 풀어줘 to_thread에서 실제 병렬로 돈다."""
-    doc = lxml.html.fromstring(html)
+    # 빈 응답·깨진 문서는 예외 대신 실패 문자열로 돌려준다 (scrape_urls의 약속: 예외를 던지지 않음).
+    # 카카오 장애 주입 훈련에서 대체 경로가 평소 안 긁던 URL을 긁다가 빈 응답을 만나
+    # lxml ParserError("Document is empty")로 턴 7건이 통째로 실패한 것을 막는다.
+    if not html or not html.strip():
+        return {"text": f"{FAIL_PREFIX}빈 문서", "sponsored": False}
+    try:
+        doc = lxml.html.fromstring(html)
+    except (lxml.etree.ParserError, ValueError) as e:
+        return {"text": f"{FAIL_PREFIX}파싱 실패: {type(e).__name__}", "sponsored": False}
     sponsored = _is_sponsored(doc)  # 태그 정리 전에 이미지·고지 판정
     for tag in doc.xpath("//script | //style | //nav | //footer"):
         tag.getparent().remove(tag)
