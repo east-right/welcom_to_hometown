@@ -4,7 +4,7 @@
 / 하드웨어 L40S 48GB(네이티브 FP8). 임베딩은 전 구성 공통 Gemini(gemini-embedding-001).
 
 ## 0. 결론 한 줄
-- **파인튜닝 없이 tool-call 안정성은 gemma-4-31B > Qwen3-27B.** gemma는 전 구성에서 툴 루프 0건, Qwen은 `get_today` 68회 루프(단일 케이스 564초) 등 폭주 발생.
+- **파인튜닝 없이 tool-call 안정성은 gemma-4-31B > Qwen3.8-27B-FP8.** gemma는 전 구성에서 툴 루프 0건, Qwen은 `get_today` 68회 루프(단일 케이스 564초) 등 폭주 발생.
 - 속도는 **spec 세팅(num_speculative_tokens)을 맞추면 gemma ≈ Qwen.** 초기 "gemma 우위"는 num 불일치(Qwen 2 vs gemma 4) 탓이었음.
 
 ## 1. 구성(누가 어디서 도나)
@@ -55,7 +55,7 @@
 
 ## 4. tool-call 안정성 (파인튜닝 없음) — 핵심
 - **gemma-4-31B**: 전 구성(nospec/n-gram/draft, 12케이스×3) **툴 루프 0건**, 스텝 5~9로 일정. `get_today`·`collect_context` 헛호출 없음(카페 질의에 날짜툴 안 부름).
-- **Qwen3-27B**: `get_today` **68회 연속 호출**(단일 케이스 145스텝/564초), `collect_context` 중복 호출 등 **파이프라인 반복 폭주 성향**.
+- **Qwen3.8-27B-FP8**: `get_today` **68회 연속 호출**(단일 케이스 145스텝/564초), `collect_context` 중복 호출 등 **파이프라인 반복 폭주 성향**.
 - 대응(모델 공통): **멱등 툴 가드**(collect_places/collect_info/read_file/get_today 재호출 시 재작업 없이 캐시+중단신호) + **`max_llm_calls=30` 하드 상한**. Qwen은 이 가드가 있어야 안전, gemma는 가드 없이도 애초에 안 돎.
 - → **"오픈모델을 에이전트로 쓸 때 tool-call 준수/루프 억제"가 실사용 안정성의 핵심 변수. 현시점 gemma4가 우위.**
 

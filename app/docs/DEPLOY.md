@@ -59,10 +59,12 @@ cd welcom_to_hometown/app/deploy && bash deploy.sh
 60초 안에 확인되지 않으면 **직전 이미지로 자동 롤백**하고 실패(exit 1)로 끝난다 — CI에서도 실패로 보인다.
 커밋 안 된 수정이 섞인 빌드는 revision 끝에 `-dirty`가 붙는다.
 
-### 자동 배포 (CI/CD)
+### 배포 자동화 (선택 — 현재 미사용)
 
-수동 배포가 한 번 성공한 뒤에 켠다. `main`에 push하면
-`.github/workflows/deploy.yml`이 검사(import·healthz·스크립트 문법) → SSH로 서버 접속 → `deploy.sh`를 실행한다.
+**현재는 자동 배포가 아니다.** 아래 Secrets가 **미등록**이라, `main`에 push하면
+`.github/workflows/deploy.yml`은 **검사만**(import·healthz·스크립트 문법) 하고 배포 단계는 경고를 남기고 건너뛴다.
+실제 배포는 EC2에서 `bash deploy.sh`로 직접 한다. 아래 Secrets를 등록하면(수동 배포가 한 번 성공한 뒤)
+push 시 SSH 접속 → `deploy.sh` 자동 실행으로 켤 수 있다.
 
 1. GitHub 저장소 → Settings → Secrets and variables → Actions → New repository secret
    - `EC2_HOST`: 서버 공인 IP(탄력적 IP)
@@ -142,7 +144,7 @@ grep "==" drill.log; cat drill_*/REPORT.txt                  # 진행·결과
 | CI/CD: push → 검사 → SSH 배포 | 하루에 여러 번 고치고 재배포한다. 배포가 겹치지 않게 concurrency로 막고, 배포 후 커밋 해시로 새 버전이 실제로 떴는지 확인한다 |
 | SQLite + Docker 볼륨 | 베타 규모(수천 행)엔 충분하고 설치·계정이 필요 없다. 재배포해도 볼륨은 유지되고, EC2를 지울 때만 사라지므로 그 전에 내려받는다. 서버를 여러 대로 늘릴 땐 Postgres(`WH_OPS_DB_URL`)로 바꾼다 |
 | 스왑 2GB | 2GB 인스턴스에서 Docker 빌드 중 메모리 부족 방지 |
-| 배포 자동 롤백 | 훈련에서 깨진 버전을 올리자 헬스체크가 115초 연속 실패했고, 이전 스크립트는 알리기만 하고 깨진 버전을 그대로 뒀다. 배포 전 이미지를 `:rollback`으로 보관하고, 확인 실패 시 되돌린다 |
+| 배포 자동 롤백 | 훈련에서 깨진 버전을 올리자 헬스체크가 115초 연속 실패했고(**자동 롤백 도입 전**), 이전 스크립트는 알리기만 하고 깨진 버전을 그대로 뒀다. 배포 전 이미지를 `:rollback`으로 보관하고, 확인 실패 시 되돌린다 |
 | 오류 분류 + LLM 회로 차단 | 훈련 중 Gemini 선불 크레딧이 바닥나(402) 165건이 모두 같은 "문제가 생겼어요"로 보였다. 예외를 `llm_credit`·`llm_rate_limit`·`llm_error`·`upstream`·`internal`로 나눠 기록·안내하고, LLM 한도 오류면 60초(429는 10초) 동안 LLM을 부르지 않고 바로 안내한다. 상태는 `/healthz`의 `llm` |
 | 카카오 장애 시 네이버 지역 검색 대체 | 카카오 키 하나가 고장 나자 추천 15턴 중 13턴이 통째로 실패했다. 카카오가 실패하면 네이버 지역 검색(최대 5개)으로 후보를 모으고 답변에 그 사실을 알린다. 한 번 실패하면 60초간 카카오를 부르지 않는다 |
 
