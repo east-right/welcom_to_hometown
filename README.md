@@ -1,5 +1,10 @@
 # 고향 탐색 LLM 서비스 (Welcome to HomeTown)
 
+> 🔗 **라이브 데모**: http://52.79.64.73 — 브라우저에서 바로 질문해볼 수 있는 비공개 베타(EC2).
+>
+> <!-- 데모 화면 스크린샷: 아래 줄 주석을 풀고 이미지 경로를 넣으세요 -->
+> <!-- ![데모 화면](docs/demo.png) -->
+
 자연어로 물으면 **숨은 조건까지 반영해 지역 맛집을 찾아 추천 카드로 돌려주는** 멀티턴 LLM 에이전트.
 Google ADK로 구현했고, 카카오·네이버·블로그에서 후보를 모아 멀티HyDE 리랭크와 LLM Judge로 상위 매장을 고른다.
 
@@ -78,16 +83,10 @@ Google ADK로 구현했고, 카카오·네이버·블로그에서 후보를 모�
 
 ## 배포 · 운영
 
-- **구성**: AWS EC2(`t3.small`, Ubuntu) 1대 · `nginx(HTTPS·웹소켓) → app(FastAPI, Docker)` · 운영 기록은 SQLite.
-- **배포는 수동이다.** GitHub Actions(`deploy.yml`)는 **검사만** 한다 — import 스모크 · `/healthz`·`/` 200 확인 ·
-  셸 문법 검사. 서버 접속 Secrets(`EC2_HOST`/`EC2_SSH_KEY`)가 **미등록**이라 배포 단계는 건너뛰고 경고만 남긴다.
-  실제 배포는 EC2에서 `cd app/deploy && git pull && bash deploy.sh`로 직접 한다.
-- **배포 안전장치**: `deploy.sh`는 배포 전 이미지를 `:rollback`으로 보관하고, 재시작 후 `/healthz`의
-  `revision`이 새 커밋으로 바뀌는지 확인한다. **60초 안에 확인되지 않으면 직전 이미지로 자동 롤백**하고 실패로 끝낸다.
-- **운영 기록·부하 테스트**: 턴마다 지연·단계별 시간·상태를 SQLite+JSON 로그로 남긴다. 캐시 적용 전/후
-  부하 측정은 [`experiments/product_beta/RESULTS.md`](experiments/product_beta/RESULTS.md), 배포·운영 상세는
-  [`app/docs/DEPLOY.md`](app/docs/DEPLOY.md).
-- 다른 CI: PR 올리면 `sonarcloud-analyze.yml`이 SonarCloud 정적 분석을 돌린다(결과는 참고용, `continue-on-error`).
+- **구성**: AWS EC2(`t3.small`) 1대 · `nginx(HTTPS) → app(FastAPI, Docker)` · 운영 기록 SQLite.
+- **운영 훈련 결과(EC2)**: 동시 **30명 실패 0건** · 캐시 적용 p95 **159.5→34.6초** · 배포 실패 시 중단 **115→37초**(자동 롤백).
+- **배포는 수동**이다 — GitHub Actions(`deploy.yml`)는 **검사만**(import·`/healthz`·셸 문법) 하고, 서버 Secrets 미등록이라 배포 단계는 건너뛴다. 실제 배포는 EC2에서 `bash deploy.sh`.
+- 자세한 운영 구성과 훈련 결과: [`app/deploy/README.md`](app/deploy/README.md) · 배포 절차: [`app/docs/DEPLOY.md`](app/docs/DEPLOY.md) · 캐시 전/후 측정: [`experiments/product_beta/RESULTS.md`](experiments/product_beta/RESULTS.md).
 
 ---
 
@@ -142,8 +141,7 @@ uv run uvicorn api:app --reload           # 웹 + FastAPI
 | `recall_final` | 정답이 최종 추천에 있나 (최종 선정 문제) |
 
 **한계** — 소표본(11문항·24곳), 대부분 1회 측정, 라이브 수집(카카오·네이버·블로그 실시간)이라 최종 recall엔
-런투런 편차가 섞인다. 서버 운영 훈련 수치(동시 사용자 한계·폴백·롤백 소요시간)는 근거 로그가 레포에
-없어 README에 싣지 않았다.
+런투런 편차가 섞인다. 운영 훈련 수치도 각 조건 1회 측정이다(상세·조건은 [`app/deploy/README.md`](app/deploy/README.md)).
 
 ---
 
